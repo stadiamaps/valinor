@@ -185,9 +185,7 @@ mod tests {
     use super::*;
     use crate::extract::test_archive::check_archive;
     use crate::test_fixtures::{self, AndorraFixtureTiles};
-    use crate::tile_provider::test_provider::{
-        TestProvider, copy_smallest_tile, directory_provider,
-    };
+    use crate::tile_provider::test_provider::{TestProvider, directory_provider};
     use std::io::{self, ErrorKind};
 
     #[test]
@@ -388,7 +386,7 @@ mod tests {
 
     #[test]
     fn test_write_rejects_tile_changed_after_cache() {
-        let (base, tile_path) = copy_smallest_tile();
+        let (base, tile_path) = AndorraFixtureTiles::copy_tile(AndorraFixtureTiles::smallest());
         let provider = directory_provider(base.path());
         let cached = provider
             .get_handle_for_tile_containing(AndorraFixtureTiles::smallest())
@@ -418,7 +416,7 @@ mod tests {
     #[test]
     fn test_write_rejects_empty_tile_file() {
         let tile_id = AndorraFixtureTiles::smallest();
-        let (base, tile_path) = copy_smallest_tile();
+        let (base, tile_path) = AndorraFixtureTiles::copy_tile(tile_id);
         std::fs::File::create(&tile_path).expect("Unable to empty the tile file");
 
         let provider = directory_provider(base.path());

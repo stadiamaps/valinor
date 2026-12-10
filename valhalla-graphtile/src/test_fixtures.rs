@@ -3,7 +3,9 @@
 //! Miri does not support memory maps, so the tarball paths are feature gated.
 
 use crate::GraphId;
+use crate::tile_provider::TILE_FILE_EXTENSION;
 use std::path::PathBuf;
+use tempfile::TempDir;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -71,6 +73,24 @@ impl AndorraFixtureTiles {
     /// Returns a fixture tile that `unordered_subset` excludes.
     pub(crate) fn excluded_from_subset() -> GraphId {
         Self::all()[4]
+    }
+
+    /// Copies the fixture tile containing `graph_id` into a temporary tile directory.
+    /// Returns the directory and the path of the copied tile.
+    pub(crate) fn copy_tile(graph_id: GraphId) -> (TempDir, PathBuf) {
+        let base = tempfile::tempdir().expect("Unable to create a temporary directory");
+        let relative_path = graph_id
+            .tile_base_id()
+            .file_path(TILE_FILE_EXTENSION)
+            .expect("valid tile");
+        let tile_path = base.path().join(&relative_path);
+        std::fs::create_dir_all(tile_path.parent().expect("the tile path has a parent"))
+            .expect("Unable to create the tile directory");
+        // Miri does not support the `copy_file_range` call that `fs::copy` uses on Linux.
+        let bytes = std::fs::read(andorra_tiles_dir().join(&relative_path))
+            .expect("Unable to read the tile");
+        std::fs::write(&tile_path, bytes).expect("Unable to write the tile");
+        (base, tile_path)
     }
 }
 
