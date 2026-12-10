@@ -60,16 +60,14 @@ pub enum ExtractError {
 ///
 /// # Performance
 ///
-/// This function does not buffer writes to `dest`.
-/// Wrap an unbuffered destination in a [`BufWriter`](std::io::BufWriter).
+/// This function does not buffer writes to `dest`. To avoid excessive system calls,
+/// always wrap an unbuffered destination in a [`BufWriter`](std::io::BufWriter).
 ///
 /// # Errors
 ///
-/// Returns an error if `tile_ids` is empty, if the provider cannot give a valid tile,
-/// or if a write to `dest` fails.
-/// Also returns an error if the system clock precedes the Unix epoch.
-///
-/// If an error occurs after writing starts, `dest` can contain an incomplete archive.
+/// Returns an error for empty `tile_ids`, tile access or validation failures,
+/// destination I/O failures, or a system time before the Unix epoch.
+/// Failures after writing starts can leave an incomplete archive in `dest`.
 pub fn write_extract<P, I, W>(provider: &P, tile_ids: I, dest: W) -> Result<u64, ExtractError>
 where
     P: GraphTileProvider,
