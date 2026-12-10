@@ -10,6 +10,7 @@ use crate::tile_provider::{
 };
 use std::io::Write;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tar::{Builder, EntryType, Header};
 use thiserror::Error;
 
@@ -21,9 +22,6 @@ pub enum ExtractError {
     /// The tile list is empty.
     #[error("the extract contains no tiles")]
     NoTiles,
-    /// The provider does not have a requested tile.
-    #[error("the provider does not have tile {0}")]
-    MissingTile(GraphId),
     /// A requested graph ID has no tar entry path.
     #[error("invalid graph ID: {0}")]
     InvalidGraphId(#[from] InvalidGraphIdError),
@@ -50,27 +48,15 @@ pub enum ExtractError {
         /// The error from the provider.
         source: GraphTileProviderError,
     },
-    /// A destination write or flush failed.
+    /// A destination operation failed, or the system clock precedes the Unix epoch.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
-}
-
-impl ExtractError {
-    fn from_provider(graph_id: GraphId, source: GraphTileProviderError) -> Self {
-        match source {
-            GraphTileProviderError::TileDoesNotExist => Self::MissingTile(graph_id),
-            source => Self::Provider { graph_id, source },
-        }
-    }
 }
 
 /// Writes the tiles that contain `tile_ids` from `provider` to `dest` as an extract tarball.
 /// Returns the number of bytes written.
 ///
-/// The archive has `index.bin` first, then the tiles in ascending (level, tile ID) order,
-/// with `/` path separators.
-/// The function ignores duplicate tile IDs and feature indexes.
-/// The output is deterministic: the same tiles always give the same bytes.
+/// Each entry uses the current time as its modification time, with UID and GID zero.
 ///
 /// # Performance
 ///
@@ -81,9 +67,9 @@ impl ExtractError {
 ///
 /// Returns an error if `tile_ids` is empty, if the provider cannot give a valid tile,
 /// or if a write to `dest` fails.
+/// Also returns an error if the system clock precedes the Unix epoch.
 ///
-/// An empty `tile_ids` or a failure to get a tile size leaves `dest` unchanged.
-/// Other errors can leave a partial archive in `dest`.
+/// If an error occurs after writing starts, `dest` can contain an incomplete archive.
 pub fn write_extract<P, I, W>(provider: &P, tile_ids: I, dest: W) -> Result<u64, ExtractError>
 where
     P: GraphTileProvider,
@@ -94,7 +80,8 @@ where
         .into_iter()
         .map(|graph_id| graph_id.tile_base_id())
         .collect();
-    // Possibility for the future: hilbert ordering or something to try optimizing for spatial clustering???
+    // TODO: Consider Hilbert ordering for spatial locality.
+    // https://github.com/valhalla/valhalla/pull/6342
     tiles.sort_unstable_by_key(|graph_id| (graph_id.level(), graph_id.tile_id()));
     tiles.dedup();
     if tiles.is_empty() {
@@ -107,7 +94,7 @@ where
             provider
                 .tile_size(graph_id)
                 .map(|size| (graph_id, size))
-                .map_err(|source| ExtractError::from_provider(graph_id, source))
+                .map_err(|source| ExtractError::Provider { graph_id, source })
         })
         .collect::<Result<Vec<_>, _>>()?;
     let layout = ExtractLayout::from_manifest(&manifest)?;
@@ -120,7 +107,7 @@ where
         let path = graph_id.file_path(TILE_FILE_EXTENSION)?;
         let tile = provider
             .get_handle_for_tile_containing(graph_id)
-            .map_err(|source| ExtractError::from_provider(graph_id, source))?;
+            .map_err(|source| ExtractError::Provider { graph_id, source })?;
 
         let tile_bytes = tile.tile_bytes();
         if tile_bytes.len() != expected as usize {
@@ -181,10 +168,16 @@ fn write_tar_file<W: Write>(
     header.set_entry_type(EntryType::Regular);
     header.set_path(path)?;
     header.set_size(payload.len() as u64);
+    // TODO: https://github.com/stadiamaps/valinor/issues/29
     header.set_mode(0o644);
     header.set_uid(0);
     header.set_gid(0);
-    header.set_mtime(0);
+    header.set_mtime(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(std::io::Error::other)?
+            .as_secs(),
+    );
     header.set_cksum();
 
     archive.append(&header, payload)
@@ -195,7 +188,9 @@ mod tests {
     use super::*;
     use crate::extract::test_archive::check_archive;
     use crate::test_fixtures::{self, AndorraFixtureTiles};
-    use crate::tile_provider::test_provider::{TestProvider, copy_small_tile, directory_provider};
+    use crate::tile_provider::test_provider::{
+        TestProvider, copy_smallest_tile, directory_provider,
+    };
     use std::io::{self, ErrorKind};
 
     #[test]
@@ -267,9 +262,12 @@ mod tests {
         assert!(
             matches!(
                 write_extract(&TestProvider::new(), [AndorraFixtureTiles::smallest(), missing], &mut dest),
-                Err(ExtractError::MissingTile(graph_id)) if graph_id == missing
+                Err(ExtractError::Provider {
+                    graph_id,
+                    source: GraphTileProviderError::TileDoesNotExist,
+                }) if graph_id == missing
             ),
-            "A tile that is not in the provider must be a MissingTile error"
+            "A missing tile must report its graph ID and provider error"
         );
         assert!(dest.is_empty(), "A missing tile is found before any write");
     }
@@ -393,7 +391,7 @@ mod tests {
 
     #[test]
     fn test_write_rejects_tile_changed_after_cache() {
-        let (base, tile_path) = copy_small_tile();
+        let (base, tile_path) = copy_smallest_tile();
         let provider = directory_provider(base.path());
         let cached = provider
             .get_handle_for_tile_containing(AndorraFixtureTiles::smallest())
@@ -422,16 +420,19 @@ mod tests {
 
     #[test]
     fn test_write_rejects_empty_tile_file() {
-        let (base, tile_path) = copy_small_tile();
+        let tile_id = AndorraFixtureTiles::smallest();
+        let (base, tile_path) = copy_smallest_tile();
         std::fs::File::create(&tile_path).expect("Unable to empty the tile file");
+
+        let provider = directory_provider(base.path());
 
         assert!(
             matches!(
-                write_extract(&directory_provider(base.path()), [AndorraFixtureTiles::smallest()], Vec::new()),
+                write_extract(&provider, [tile_id], Vec::new()),
                 Err(ExtractError::Provider {
                     graph_id,
                     source: GraphTileProviderError::DecodingError(_),
-                }) if graph_id == AndorraFixtureTiles::smallest()
+                }) if graph_id == tile_id
             ),
             "An empty tile file must fail to decode"
         );
@@ -465,12 +466,10 @@ mod tests {
     mod all_andorra_tiles {
         use super::*;
         use crate::tile_provider::TarballTileProvider;
-        use core::fmt::Write as _;
         use proptest::collection::vec;
         use proptest::prelude::ProptestConfig;
         use proptest::sample::select;
         use proptest::{prop_assert, prop_assert_eq, proptest};
-        use sha2::{Digest, Sha256};
 
         #[test]
         fn test_write_all_andorra_tiles() {
@@ -488,37 +487,6 @@ mod tests {
                 &archive_bytes,
                 &AndorraFixtureTiles::all(),
                 &test_fixtures::andorra_tiles_dir(),
-            );
-        }
-
-        #[test]
-        fn test_order_and_duplicates_do_not_change_output() {
-            let provider = TestProvider::new();
-            let mut original_tile_order_bytes = Vec::new();
-            write_extract(
-                &provider,
-                AndorraFixtureTiles::all(),
-                &mut original_tile_order_bytes,
-            )
-            .expect("first write succeeds");
-
-            let scrambled = AndorraFixtureTiles::all()
-                .into_iter()
-                .rev()
-                .flat_map(|graph_id| {
-                    // A nonzero feature index must still select the same tile payload.
-                    let with_feature_index = graph_id
-                        .with_feature_index(42)
-                        .expect("valid feature index");
-                    [graph_id, with_feature_index]
-                });
-            let mut scrambled_tile_order_bytes = Vec::new();
-            write_extract(&provider, scrambled, &mut scrambled_tile_order_bytes)
-                .expect("second write succeeds");
-
-            assert!(
-                original_tile_order_bytes == scrambled_tile_order_bytes,
-                "Reordering or duplicating tile IDs should not change the output"
             );
         }
 
@@ -565,53 +533,6 @@ mod tests {
                     Err(GraphTileProviderError::TileDoesNotExist)
                 ),
                 "A tile that was not requested must not be in the extract"
-            );
-        }
-
-        #[test]
-        fn test_all_andorra_tiles_sha256() {
-            let mut archive_bytes = Vec::new();
-            write_extract(
-                &TestProvider::new(),
-                AndorraFixtureTiles::all(),
-                &mut archive_bytes,
-            )
-            .expect("the extract writes cleanly");
-
-            let digest =
-                Sha256::digest(&archive_bytes)
-                    .iter()
-                    .fold(String::new(), |mut hex, byte| {
-                        write!(hex, "{byte:02x}").expect("a write to a String does not fail");
-                        hex
-                    });
-            insta::assert_snapshot!(digest);
-        }
-
-        #[test]
-        fn test_directory_and_tarball_providers_write_the_same_extract() {
-            // The two fixtures contain the same tiles.
-            let tarball = TarballTileProvider::new_readonly(test_fixtures::andorra_tiles_tar())
-                .expect("Unable to init the tarball tile provider");
-            let directory = directory_provider(&test_fixtures::andorra_tiles_dir());
-
-            let mut from_tarball_bytes = Vec::new();
-            write_extract(
-                &tarball,
-                AndorraFixtureTiles::all(),
-                &mut from_tarball_bytes,
-            )
-            .expect("the extract writes cleanly from the tarball");
-            let mut from_directory_bytes = Vec::new();
-            write_extract(
-                &directory,
-                AndorraFixtureTiles::all(),
-                &mut from_directory_bytes,
-            )
-            .expect("the extract writes cleanly from the directory");
-            assert!(
-                from_tarball_bytes == from_directory_bytes,
-                "The tarball and the directory of the same tiles must give the same extract"
             );
         }
 

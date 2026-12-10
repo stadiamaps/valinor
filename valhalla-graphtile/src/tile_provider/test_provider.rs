@@ -22,7 +22,7 @@ pub(crate) fn directory_provider(base: &Path) -> DirectoryGraphTileProvider {
 
 /// Copies [`AndorraFixtureTiles::smallest`] into a new temporary tile directory.
 /// Returns the directory and the path of the tile file.
-pub(crate) fn copy_small_tile() -> (TempDir, PathBuf) {
+pub(crate) fn copy_smallest_tile() -> (TempDir, PathBuf) {
     let base = tempfile::tempdir().expect("Unable to create a temporary directory");
     let relative_path = AndorraFixtureTiles::smallest()
         .file_path(TILE_FILE_EXTENSION)
