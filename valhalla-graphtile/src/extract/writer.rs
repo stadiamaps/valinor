@@ -80,8 +80,7 @@ where
         .into_iter()
         .map(|graph_id| graph_id.tile_base_id())
         .collect();
-    // TODO: Consider Hilbert ordering for spatial locality.
-    // https://github.com/valhalla/valhalla/pull/6342
+    // TODO: Use Hilbert ordering for spatial locality: https://github.com/stadiamaps/valinor/issues/30
     tiles.sort_unstable_by_key(|graph_id| (graph_id.level(), graph_id.tile_id()));
     tiles.dedup();
     if tiles.is_empty() {
