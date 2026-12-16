@@ -1,20 +1,18 @@
 # Valinor CLI
 
-A CLI multi-tool for quickly inspecting Valhalla graphs.
-This utility takes a Valhalla JSON configuration as input,
-and has subcommands with various functionality.
+A CLI tool for inspecting Valhalla graphs.
+Use this tool to debug graph data during Valinor development.
 
-This is primarily meant as a low-level debugging tool for Valinor developers.
-If this looks useful to you, it probably is; otherwise, it's probably not.
+## Get edge data
 
-## Example: getting edge info
-
-As an example, you can get edge info like this (works with either the integer or slash separated form):
+The `get-edge` command takes a Valhalla JSON configuration and a graph ID.
+Use a u64 integer or the `level/tile_id/index` form for the graph ID.
+The command prints JSON with edge data and live traffic, when available.
 
 ```shell
-RUST_LOG=info cargo run --package valinor-cli -- ~/valhalla-docker/valhalla/valhalla.json get-edge 901881911882
+RUST_LOG=info cargo run --package valinor-cli -- get-edge ~/valhalla-docker/valhalla/valhalla.json 901881911882
 ```
 
-Then you'll get some JSON output on your terminal with the details.
+Place the configuration path after `get-edge`.
 
-Run the `help` subcommand for more details (everything is automatically documented via clap).
+Run `valinor-cli help get-edge` for command help.
