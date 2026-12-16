@@ -161,7 +161,9 @@ mod tests {
         for input in [expected.value().to_string(), "2/762485/42".to_string()] {
             let cli = Cli::try_parse_from(["valinor-cli", "get-edge", "valhalla.json", &input])
                 .expect("the arguments parse");
-            let Commands::GetEdge(args) = cli.command;
+            let Commands::GetEdge(args) = cli.command else {
+                panic!("expected the get-edge subcommand");
+            };
             assert_eq!(args.graph_id, expected);
         }
     }
