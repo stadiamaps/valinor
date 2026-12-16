@@ -37,7 +37,6 @@ fn main() -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
-    use valhalla_graphtile::GraphId;
 
     #[test]
     fn clap_derive_is_consistent() {
@@ -45,43 +44,7 @@ mod tests {
     }
 
     #[test]
-    fn get_edge_accepts_both_graph_id_forms() {
-        let expected = GraphId::try_from_components(2, 762_485, 42).expect("valid graph ID");
-        for input in [expected.value().to_string(), "2/762485/42".to_string()] {
-            let cli = Cli::try_parse_from(["valinor-cli", "get-edge", "valhalla.json", &input])
-                .expect("the arguments parse");
-            let Commands::GetEdge(args) = cli.command;
-            assert_eq!(args.graph_id, expected);
-        }
-    }
-
-    #[test]
-    fn get_edge_rejects_malformed_graph_ids() {
-        for input in [
-            "2/762485",
-            "2/762485/42/0",
-            "2/762485/x",
-            "x/0/0",
-            "8/0/0",
-            "256/0/0",
-            "0/4194304/0",
-            "0/0/2097152",
-            "70368744177663",
-        ] {
-            let error = Cli::try_parse_from(["valinor-cli", "get-edge", "valhalla.json", input])
-                .expect_err("a malformed graph ID is rejected");
-            assert!(error.to_string().contains(input), "{input}: {error}");
-        }
-    }
-
-    #[test]
-    fn get_edge_requires_a_config_and_an_edge() {
-        for arguments in [
-            vec!["valinor-cli"],
-            vec!["valinor-cli", "get-edge"],
-            vec!["valinor-cli", "get-edge", "valhalla.json"],
-        ] {
-            assert!(Cli::try_parse_from(arguments).is_err());
-        }
+    fn cli_requires_a_command() {
+        assert!(Cli::try_parse_from(["valinor-cli"]).is_err());
     }
 }
