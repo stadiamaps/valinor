@@ -13,7 +13,6 @@ use core::num::NonZeroUsize;
 
 use anyhow::{Context, anyhow};
 use clap::Args;
-use tempfile::NamedTempFile;
 use valhalla_graphtile::GraphId;
 use valhalla_graphtile::extract::write_extract;
 use valhalla_graphtile::tile_provider::{
@@ -37,7 +36,7 @@ pub(crate) struct ExtractArgs {
         value_delimiter = ',',
         value_parser = parse_tile
     )]
-    pub(crate) tiles: Vec<GraphId>,
+    tiles: Vec<GraphId>,
 }
 
 fn parse_tile(input: &str) -> anyhow::Result<GraphId> {
@@ -49,7 +48,7 @@ fn parse_tile(input: &str) -> anyhow::Result<GraphId> {
     Ok(GraphId::try_from_components(level, tile_id, 0)?)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 struct ExtractSummary {
     tile_count: usize,
     bytes_written: u64,
@@ -95,7 +94,7 @@ fn write_atomically<P: GraphTileProvider>(
     // Use the permissions of `File::create`, not the owner-only default of `tempfile`.
     #[cfg(unix)]
     builder.permissions(Permissions::from_mode(0o666));
-    let temp_file: NamedTempFile = builder.tempfile_in(output_dir).with_context(|| {
+    let temp_file = builder.tempfile_in(output_dir).with_context(|| {
         format!(
             "failed to create a temporary file in {}",
             output_dir.display()
@@ -171,10 +170,12 @@ mod tests {
     #[test]
     fn extract_round_trips_from_a_tarball_and_a_directory() {
         let temp_dir = tempfile::tempdir().expect("a temporary directory is created");
+        // Select tiles from three levels and repeat one selection to test deduplication.
         let tiles = vec![tile(0, 3015), tile(1, 47_701), tile(2, 763_926)];
         let mut tile_args = tiles.clone();
         tile_args.push(tile(1, 47_701));
 
+        // Test both source types with the same tile selections.
         for (source, name) in [
             (fixture("andorra-tiles.tar"), "from-tarball.tar"),
             (fixture("andorra-tiles"), "from-directory.tar"),
@@ -186,6 +187,7 @@ mod tests {
                 tiles: tile_args.clone(),
             };
 
+            // Check the unique tile count and the output size reported by the writer.
             let summary = write_sub_extract(&args).expect("the extract writes cleanly");
             assert_eq!(
                 summary.tile_count,
@@ -199,6 +201,7 @@ mod tests {
                 "The summary must give the size of the output file"
             );
 
+            // Reopen the archive and check that it contains exactly the selected tiles.
             let extract = TarballTileProvider::new_readonly(&output)
                 .expect("the generated extract opens cleanly");
             let mut extracted: Vec<GraphId> = extract.tile_ids().copied().collect();
@@ -210,6 +213,7 @@ mod tests {
                 "The extract must contain each requested tile once"
             );
 
+            // Compare each extracted payload with the original tile bytes.
             for graph_id in &tiles {
                 let handle = extract
                     .get_handle_for_tile_containing(*graph_id)
@@ -223,6 +227,7 @@ mod tests {
             }
         }
 
+        // Both output archives must remain, with no temporary files.
         let mut names: Vec<_> = fs::read_dir(temp_dir.path())
             .expect("the directory is readable")
             .map(|entry| entry.expect("the entry is readable").file_name())
@@ -242,6 +247,7 @@ mod tests {
         let output = temp_dir.path().join("andorra-sub.tar");
         fs::write(&output, b"previous contents").expect("the previous output is written");
 
+        // Request an absent tile alongside a valid tile.
         let args = ExtractArgs {
             source: fixture("andorra-tiles.tar"),
             output: output.clone(),
@@ -253,6 +259,8 @@ mod tests {
             format!("{error:#}").contains("tile GraphId 2/0/0"),
             "The error must name the missing tile: {error:#}"
         );
+
+        // Check that the failure preserves the existing output and removes the temporary file.
         assert_eq!(
             fs::read(&output).expect("the previous output still exists"),
             b"previous contents",
@@ -273,6 +281,7 @@ mod tests {
     fn output_has_the_permissions_of_a_new_file() {
         let temp_dir = tempfile::tempdir().expect("a temporary directory is created");
         let output = temp_dir.path().join("andorra-sub.tar");
+        // Use a reference file to account for the process umask.
         let reference = temp_dir.path().join("reference");
         fs::File::create(&reference).expect("the reference file is created");
 
@@ -283,6 +292,7 @@ mod tests {
         };
         write_sub_extract(&args).expect("the extract writes cleanly");
 
+        // The extract must have the same permissions as a file created directly.
         let mode = |path: &Path| {
             fs::metadata(path)
                 .expect("the file exists")
@@ -301,6 +311,7 @@ mod tests {
     fn corrupt_tile_keeps_output_after_writing_starts() {
         let temp_dir = tempfile::tempdir().expect("temporary directory");
         let source = temp_dir.path().join("tiles");
+        // Put a valid tile before a corrupt tile so the writer fails after output starts.
         for (graph_id, bytes) in [
             (
                 tile(0, 3015),
@@ -312,6 +323,8 @@ mod tests {
             fs::create_dir_all(path.parent().expect("tile parent")).expect("tile directory");
             fs::write(path, bytes).expect("tile file");
         }
+
+        // Prepare an existing output that the failed write must preserve.
         let output = temp_dir.path().join("output.tar");
         fs::write(&output, b"previous contents").expect("previous output");
         let args = ExtractArgs {
@@ -321,6 +334,8 @@ mod tests {
         };
         let error = write_sub_extract(&args).expect_err("corrupt tile must fail");
         assert!(format!("{error:#}").contains("tile GraphId 1/47701/0"));
+
+        // Preserve the output and source directory, with no temporary file left behind.
         assert_eq!(fs::read(output).expect("output"), b"previous contents");
         assert_eq!(fs::read_dir(temp_dir.path()).expect("directory").count(), 2);
     }
@@ -329,6 +344,7 @@ mod tests {
     #[test]
     fn failed_extract_does_not_create_output() {
         let temp_dir = tempfile::tempdir().expect("temporary directory");
+        // Test missing tiles in both source types, plus a missing source archive.
         for source in [
             fixture("andorra-tiles"),
             fixture("andorra-tiles.tar"),
@@ -341,6 +357,7 @@ mod tests {
                 tiles: vec![tile(2, 0)],
             };
             assert!(write_sub_extract(&args).is_err());
+            // A failed extract must leave neither an output file nor a temporary file.
             assert!(!output.exists());
             assert_eq!(fs::read_dir(temp_dir.path()).expect("directory").count(), 0);
         }
@@ -351,6 +368,7 @@ mod tests {
     fn failed_persist_removes_temporary_file() {
         let temp_dir = tempfile::tempdir().expect("temporary directory");
         let output = temp_dir.path().join("output.tar");
+        // A directory at the output path forces replacement to fail after the archive is written.
         fs::create_dir(&output).expect("output directory");
         let args = ExtractArgs {
             source: fixture("andorra-tiles.tar"),
@@ -359,6 +377,8 @@ mod tests {
         };
         let error = write_sub_extract(&args).expect_err("cannot replace a directory");
         assert!(format!("{error:#}").contains("failed to move the output extract"));
+
+        // Check cleanup while the returned error is still alive.
         assert!(output.is_dir());
         assert_eq!(fs::read_dir(temp_dir.path()).expect("directory").count(), 1);
     }
