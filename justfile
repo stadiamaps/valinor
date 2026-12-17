@@ -40,3 +40,10 @@ miri-doc:
 [positional-arguments]
 cli *ARGS:
     cargo run -p valinor-cli -- "$@"
+
+# Run the Ilúvatar service with optional upstream and loopback socket endpoints.
+[env("RUST_LOG", "error,illuvatar_service=debug,valhalla_=debug,valinor_=debug")]
+illuvatar upstream="" loopback="":
+    cargo run -p illuvatar-service -- \
+        {{ if upstream == "" { "" } else { "--upstream-socket-endpoint=" + quote(upstream) } }} \
+        {{ if loopback == "" { "" } else { "--loopback-socket-endpoint=" + quote(loopback) } }}
